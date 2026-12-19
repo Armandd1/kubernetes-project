@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { initDb, pool } from "./db";
+import { startMessaging } from "./messaging";
 import { openApiSpec } from "./openapi";
 
 const app = new Hono();
@@ -153,6 +154,11 @@ async function start() {
   const port = Number(process.env.PORT ?? 3002);
   console.log(`[booking-service] Listening on port ${port}`);
   Bun.serve({ port, fetch: app.fetch });
+
+  startMessaging().catch((err) => {
+    console.error("[booking-service] Messaging fatal error:", err);
+    process.exit(1);
+  });
 }
 
 start();

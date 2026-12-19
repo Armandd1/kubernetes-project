@@ -1,4 +1,20 @@
 services:
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: rabbit_user
+      RABBITMQ_DEFAULT_PASS: rabbit_pass
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - broker-net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
   event-db:
     image: postgres:17-alpine
     environment:
@@ -20,13 +36,17 @@ services:
     environment:
       PORT: "3001"
       DATABASE_URL: postgres://event_user:event_pass@event-db:5432/event_db
+      RABBITMQ_URL: amqp://rabbit_user:rabbit_pass@rabbitmq:5672
     ports:
       - "3001:3001"
     depends_on:
       event-db:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     networks:
       - event-net
+      - broker-net
 
   booking-db:
     image: postgres:17-alpine
@@ -49,13 +69,17 @@ services:
     environment:
       PORT: "3002"
       DATABASE_URL: postgres://booking_user:booking_pass@booking-db:5432/booking_db
+      RABBITMQ_URL: amqp://rabbit_user:rabbit_pass@rabbitmq:5672
     ports:
       - "3002:3002"
     depends_on:
       booking-db:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     networks:
       - booking-net
+      - broker-net
 
 volumes:
   event-db-data:
@@ -65,4 +89,6 @@ networks:
   event-net:
     driver: bridge
   booking-net:
+    driver: bridge
+  broker-net:
     driver: bridge
