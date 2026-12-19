@@ -1,0 +1,68 @@
+services:
+  event-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: event_user
+      POSTGRES_PASSWORD: event_pass
+      POSTGRES_DB: event_db
+    volumes:
+      - event-db-data:/var/lib/postgresql/data
+    networks:
+      - event-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U event_user -d event_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  event-service:
+    build: ./services/event-service
+    environment:
+      PORT: "3001"
+      DATABASE_URL: postgres://event_user:event_pass@event-db:5432/event_db
+    ports:
+      - "3001:3001"
+    depends_on:
+      event-db:
+        condition: service_healthy
+    networks:
+      - event-net
+
+  booking-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: booking_user
+      POSTGRES_PASSWORD: booking_pass
+      POSTGRES_DB: booking_db
+    volumes:
+      - booking-db-data:/var/lib/postgresql/data
+    networks:
+      - booking-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U booking_user -d booking_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  booking-service:
+    build: ./services/booking-service
+    environment:
+      PORT: "3002"
+      DATABASE_URL: postgres://booking_user:booking_pass@booking-db:5432/booking_db
+    ports:
+      - "3002:3002"
+    depends_on:
+      booking-db:
+        condition: service_healthy
+    networks:
+      - booking-net
+
+volumes:
+  event-db-data:
+  booking-db-data:
+
+networks:
+  event-net:
+    driver: bridge
+  booking-net:
+    driver: bridge
