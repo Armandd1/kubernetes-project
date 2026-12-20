@@ -11,6 +11,7 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS bookings (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID,
       event_id UUID NOT NULL,
       customer_email TEXT NOT NULL,
       seats INTEGER NOT NULL CHECK (seats > 0),
@@ -19,6 +20,11 @@ export async function initDb(): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+  `);
+
+  // Safe migration for existing databases created before user-service was added
+  await pool.query(`
+    ALTER TABLE bookings ADD COLUMN IF NOT EXISTS user_id UUID;
   `);
 
   // 2. Transactional Outbox table (written in the SAME DB transaction as bookings!)

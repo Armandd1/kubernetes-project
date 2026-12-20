@@ -1,5 +1,6 @@
-import { Hono } from "hono";
+import { Hono, Context } from "hono";
 import { cors } from "hono/cors";
+import { verify } from "hono/jwt";
 import { initDb, pool } from "./db";
 import { startMessaging } from "./messaging";
 import { openApiSpec } from "./openapi";
@@ -7,8 +8,33 @@ import { openApiSpec } from "./openapi";
 const app = new Hono();
 app.use("*", cors());
 
+const JWT_SECRET = process.env.JWT_SECRET ?? "dev-jwt-secret-change-in-k8s";
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface AuthUser {
+  userId: string;
+  email: string;
+  name: string;
+}
+
+async function getAuthUser(c: Context): Promise<AuthUser | null> {
+  const auth = c.req.header("Authorization");
+  if (!auth?.startsWith("Bearer ")) return null;
+  try {
+    const payload = await verify(auth.slice(7), JWT_SECRET, "HS256");
+    if (typeof payload.sub !== "string" || typeof payload.email !== "string") {
+      return null;
+    }
+    return {
+      userId: payload.sub,
+      email: payload.email,
+      name: typeof payload.name === "string" ? payload.name : "",
+    };
+  } catch {
+    return null;
+  }
+}
 
 // Liveness & Readiness probes
 app.get("/healthz", (c) => c.json({ status: "ok", service: "booking-service" }));
@@ -51,29 +77,41 @@ app.get("/api/v1/bookings/outbox", async (c) => {
   return c.json(rows);
 });
 
-// List all bookings
+// List bookings for the authenticated user
 app.get("/api/v1/bookings", async (c) => {
+  const user = await getAuthUser(c);
+  if (!user) {
+    return c.json({ error: "Authentication required" }, 401);
+  }
   const { rows } = await pool.query(
-    `SELECT id, event_id AS "eventId", customer_email AS "customerEmail",
-            seats, status, reason, created_at AS "createdAt", updated_at AS "updatedAt"
+    `SELECT id, user_id AS "userId", event_id AS "eventId",
+            customer_email AS "customerEmail", seats, status, reason,
+            created_at AS "createdAt", updated_at AS "updatedAt"
      FROM bookings
-     ORDER BY created_at DESC`
+     WHERE user_id = $1
+     ORDER BY created_at DESC`,
+    [user.userId]
   );
   return c.json(rows);
 });
 
-// Get single booking
+// Get single booking belonging to authenticated user
 app.get("/api/v1/bookings/:id", async (c) => {
+  const user = await getAuthUser(c);
+  if (!user) {
+    return c.json({ error: "Authentication required" }, 401);
+  }
   const id = c.req.param("id");
   if (!UUID_REGEX.test(id)) {
     return c.json({ error: "Invalid booking ID" }, 400);
   }
   const { rows } = await pool.query(
-    `SELECT id, event_id AS "eventId", customer_email AS "customerEmail",
-            seats, status, reason, created_at AS "createdAt", updated_at AS "updatedAt"
+    `SELECT id, user_id AS "userId", event_id AS "eventId",
+            customer_email AS "customerEmail", seats, status, reason,
+            created_at AS "createdAt", updated_at AS "updatedAt"
      FROM bookings
-     WHERE id = $1`,
-    [id]
+     WHERE id = $1 AND user_id = $2`,
+    [id, user.userId]
   );
   if (rows.length === 0) {
     return c.json({ error: "Booking not found" }, 404);
@@ -81,20 +119,23 @@ app.get("/api/v1/bookings/:id", async (c) => {
   return c.json(rows[0]);
 });
 
-// Create booking using the TRANSACTIONAL OUTBOX pattern
+// Create booking using the TRANSACTIONAL OUTBOX pattern (authenticated)
 app.post("/api/v1/bookings", async (c) => {
+  const user = await getAuthUser(c);
+  if (!user) {
+    return c.json({ error: "Please sign in to reserve tickets" }, 401);
+  }
+
   const body = await c.req.json().catch(() => null);
   if (
     !body ||
     typeof body.eventId !== "string" ||
     !UUID_REGEX.test(body.eventId) ||
-    typeof body.customerEmail !== "string" ||
-    !body.customerEmail.includes("@") ||
     !Number.isInteger(body.seats) ||
     body.seats < 1
   ) {
     return c.json(
-      { error: "Required: eventId (UUID), customerEmail (email), seats (integer >= 1)" },
+      { error: "Required: eventId (UUID), seats (integer >= 1)" },
       400
     );
   }
@@ -105,19 +146,21 @@ app.post("/api/v1/bookings", async (c) => {
     await client.query("BEGIN");
 
     const { rows } = await client.query(
-      `INSERT INTO bookings (event_id, customer_email, seats, status)
-       VALUES ($1, $2, $3, 'PENDING')
-       RETURNING id, event_id AS "eventId", customer_email AS "customerEmail",
-                 seats, status, reason, created_at AS "createdAt", updated_at AS "updatedAt"`,
-      [body.eventId, body.customerEmail.trim(), body.seats]
+      `INSERT INTO bookings (user_id, event_id, customer_email, seats, status)
+       VALUES ($1, $2, $3, $4, 'PENDING')
+       RETURNING id, user_id AS "userId", event_id AS "eventId",
+                 customer_email AS "customerEmail", seats, status, reason,
+                 created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [user.userId, body.eventId, user.email, body.seats]
     );
     const booking = rows[0];
 
     const outboxPayload = {
       messageId: crypto.randomUUID(),
       bookingId: booking.id,
+      userId: user.userId,
       eventId: booking.eventId,
-      customerEmail: booking.customerEmail,
+      customerEmail: user.email,
       seats: booking.seats,
     };
 

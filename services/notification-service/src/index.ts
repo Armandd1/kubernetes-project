@@ -1,11 +1,14 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { verify } from "hono/jwt";
 import { initDb, pool } from "./db";
 import { startMessaging } from "./messaging";
 import { openApiSpec } from "./openapi";
 
 const app = new Hono();
 app.use("*", cors());
+
+const JWT_SECRET = process.env.JWT_SECRET ?? "dev-jwt-secret-change-in-k8s";
 
 // Liveness & Readiness probes
 app.get("/healthz", (c) =>
@@ -39,28 +42,31 @@ app.get("/api/v1/notifications/docs", (c) =>
 </html>`)
 );
 
-// List notifications (optional ?email= filter)
+// List notifications for the authenticated user
 app.get("/api/v1/notifications", async (c) => {
-  const email = c.req.query("email");
-  if (email) {
-    const { rows } = await pool.query(
-      `SELECT id, booking_id AS "bookingId", customer_email AS "customerEmail",
-              type, message, created_at AS "createdAt"
-       FROM notifications
-       WHERE customer_email = $1
-       ORDER BY created_at DESC
-       LIMIT 100`,
-      [email]
-    );
-    return c.json(rows);
+  const auth = c.req.header("Authorization");
+  if (!auth?.startsWith("Bearer ")) {
+    return c.json({ error: "Authentication required" }, 401);
+  }
+  let email: string;
+  try {
+    const payload = await verify(auth.slice(7), JWT_SECRET, "HS256");
+    if (typeof payload.email !== "string") {
+      return c.json({ error: "Invalid token" }, 401);
+    }
+    email = payload.email;
+  } catch {
+    return c.json({ error: "Invalid or expired token" }, 401);
   }
 
   const { rows } = await pool.query(
     `SELECT id, booking_id AS "bookingId", customer_email AS "customerEmail",
             type, message, created_at AS "createdAt"
      FROM notifications
+     WHERE customer_email = $1
      ORDER BY created_at DESC
-     LIMIT 100`
+     LIMIT 100`,
+    [email]
   );
   return c.json(rows);
 });

@@ -15,6 +15,41 @@ services:
       timeout: 5s
       retries: 15
 
+  user-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: user_user
+      POSTGRES_PASSWORD: user_pass
+      POSTGRES_DB: user_db
+    volumes:
+      - user-db-data:/var/lib/postgresql/data
+    networks:
+      - user-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user_user -d user_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  user-service:
+    build: ./services/user-service
+    environment:
+      PORT: "3004"
+      DATABASE_URL: postgres://user_user:user_pass@user-db:5432/user_db
+      RABBITMQ_URL: amqp://rabbit_user:rabbit_pass@rabbitmq:5672
+      JWT_SECRET: dev-jwt-secret-change-in-k8s
+    ports:
+      - "3004:3004"
+    depends_on:
+      user-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - user-net
+      - broker-net
+      - web-net
+
   event-db:
     image: postgres:17-alpine
     environment:
@@ -37,6 +72,7 @@ services:
       PORT: "3001"
       DATABASE_URL: postgres://event_user:event_pass@event-db:5432/event_db
       RABBITMQ_URL: amqp://rabbit_user:rabbit_pass@rabbitmq:5672
+      JWT_SECRET: dev-jwt-secret-change-in-k8s
     ports:
       - "3001:3001"
     depends_on:
@@ -47,6 +83,7 @@ services:
     networks:
       - event-net
       - broker-net
+      - web-net
 
   booking-db:
     image: postgres:17-alpine
@@ -70,6 +107,7 @@ services:
       PORT: "3002"
       DATABASE_URL: postgres://booking_user:booking_pass@booking-db:5432/booking_db
       RABBITMQ_URL: amqp://rabbit_user:rabbit_pass@rabbitmq:5672
+      JWT_SECRET: dev-jwt-secret-change-in-k8s
     ports:
       - "3002:3002"
     depends_on:
@@ -80,6 +118,7 @@ services:
     networks:
       - booking-net
       - broker-net
+      - web-net
 
   notification-db:
     image: postgres:17-alpine
@@ -103,6 +142,7 @@ services:
       PORT: "3003"
       DATABASE_URL: postgres://notification_user:notification_pass@notification-db:5432/notification_db
       RABBITMQ_URL: amqp://rabbit_user:rabbit_pass@rabbitmq:5672
+      JWT_SECRET: dev-jwt-secret-change-in-k8s
     ports:
       - "3003:3003"
     depends_on:
@@ -113,13 +153,31 @@ services:
     networks:
       - notification-net
       - broker-net
+      - web-net
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./frontend/nginx.local.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - user-service
+      - event-service
+      - booking-service
+      - notification-service
+    networks:
+      - web-net
 
 volumes:
+  user-db-data:
   event-db-data:
   booking-db-data:
   notification-db-data:
 
 networks:
+  user-net:
+    driver: bridge
   event-net:
     driver: bridge
   booking-net:
@@ -127,4 +185,6 @@ networks:
   notification-net:
     driver: bridge
   broker-net:
+    driver: bridge
+  web-net:
     driver: bridge

@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { verify } from "hono/jwt";
 import { initDb, pool } from "./db";
 import { startMessaging } from "./messaging";
 import { openApiSpec } from "./openapi";
 
 const app = new Hono();
 app.use("*", cors());
+const JWT_SECRET = process.env.JWT_SECRET ?? "dev-jwt-secret-change-in-k8s";
 
 // Liveness probe (Kubernetes checks if the process is alive)
 app.get("/healthz", (c) => c.json({ status: "ok", service: "event-service" }));
@@ -68,8 +70,18 @@ app.get("/api/v1/events/:id", async (c) => {
   return c.json(rows[0]);
 });
 
-// Create new event
+// Create new event (requires authenticated user)
 app.post("/api/v1/events", async (c) => {
+  const auth = c.req.header("Authorization");
+  if (!auth?.startsWith("Bearer ")) {
+    return c.json({ error: "Please sign in to create an event" }, 401);
+  }
+  try {
+    await verify(auth.slice(7), JWT_SECRET, "HS256");
+  } catch {
+    return c.json({ error: "Invalid or expired token" }, 401);
+  }
+
   const body = await c.req.json().catch(() => null);
   if (
     !body ||
