@@ -81,14 +81,50 @@ services:
       - booking-net
       - broker-net
 
+  notification-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notification_user
+      POSTGRES_PASSWORD: notification_pass
+      POSTGRES_DB: notification_db
+    volumes:
+      - notification-db-data:/var/lib/postgresql/data
+    networks:
+      - notification-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notification_user -d notification_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  notification-service:
+    build: ./services/notification-service
+    environment:
+      PORT: "3003"
+      DATABASE_URL: postgres://notification_user:notification_pass@notification-db:5432/notification_db
+      RABBITMQ_URL: amqp://rabbit_user:rabbit_pass@rabbitmq:5672
+    ports:
+      - "3003:3003"
+    depends_on:
+      notification-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - notification-net
+      - broker-net
+
 volumes:
   event-db-data:
   booking-db-data:
+  notification-db-data:
 
 networks:
   event-net:
     driver: bridge
   booking-net:
+    driver: bridge
+  notification-net:
     driver: bridge
   broker-net:
     driver: bridge
